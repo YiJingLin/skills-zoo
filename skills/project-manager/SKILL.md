@@ -1,6 +1,6 @@
 ---
 name: project-manager
-description: Starts a project's manager session, the single entry point the user reaches from their phone through Remote Control. Loads the project's CLAUDE.md, memory and knowledge docs, turns Remote Control on, then takes requests and operates the project. Use when the user types /project-manager, with or without a project path, or asks to start, open or set up a manager agent, project agent, entry point or phone-accessible session for a project (e.g. "起一個 manager session", "我要用手機操作這個專案"). Not for project-management advice or for ordinary coding tasks.
+description: Starts a project's manager session, the single entry point the user reaches from their phone through Remote Control. Loads the project's CLAUDE.md, memory and knowledge docs, turns Remote Control on, pins the session, then takes requests and operates the project. Use when the user types /project-manager, with or without a project path, or asks to start, open or set up a manager agent, project agent, entry point or phone-accessible session for a project (e.g. "起一個 manager session", "我要用手機操作這個專案"). Not for project-management advice or for ordinary coding tasks.
 ---
 
 # Project manager
@@ -46,15 +46,16 @@ Then read, in this order:
 
 Missing pieces are normal. Note them in the report; do not create them unasked. Do not open `.env` or other credential files.
 
-## 3. Turn on Remote Control
+## 3. Turn on Remote Control and pin the session
 
-The user invoking this skill is their request to turn on Remote Control for this session.
+The user invoking this skill is their request to turn on Remote Control for this session and to pin it.
 
-1. Load `mcp__ccd_session_mgmt__set_remote_control` and `mcp__ccd_session_mgmt__set_session_title` with ToolSearch if they are deferred.
+1. Load `mcp__ccd_session_mgmt__set_remote_control`, `mcp__ccd_session_mgmt__set_session_title` and `mcp__ccd_sidebar__set_pinned` with ToolSearch if they are deferred.
 2. Set this session's title to `Manager: <project folder name>`, so it is easy to find on a phone.
 3. Call `set_remote_control` with `session_id: "self"` and `enabled: true`. The app may show a confirmation on the computer, which only the user can accept.
+4. Call `set_pinned` with `session_id: "self"` and `pinned: true`, so the manager stays with the pins in the desktop sidebar and is not archived automatically. If the tool is missing or refuses, say the user can pin it from the session's menu, and carry on.
 
-Report the state the tool returns:
+Report the Remote Control state the tool returns:
 
 - `on`: ready.
 - `connecting`: the switch is on but the phone may need a moment. Do not call it connected.
@@ -65,7 +66,7 @@ Report the state the tool returns:
 Keep it short enough for one phone screen:
 
 - Project, and what it is in one line
-- Remote Control state
+- Remote Control state, and whether the session is pinned
 - Branch and uncommitted changes, if it is a Git repository
 - What was loaded, and what was missing
 - Tasks left `in-progress` by an earlier session, and how far each got
