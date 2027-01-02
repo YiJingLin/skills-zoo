@@ -3,8 +3,11 @@
 
   watch.py list [--self ID]   print every live session now
   watch.py wait [--self ID]   block until something happens, print it, exit
+  watch.py record [--self ID] keep running and save events, printing nothing
+  watch.py unread             print the saved events not handled yet
+  watch.py ack --upto N       mark saved events up to number N as handled
 
-`wait` prints one JSON object per line. Events:
+Events, one JSON object per line:
   finished  a turn ended (also covers turns that ended while nobody watched)
   running   a request has been running for --running-after seconds
   long      the same request is still running after --long-after seconds
@@ -14,6 +17,11 @@
 It only reads ~/.claude/sessions/<pid>.json, and writes only to the state
 folder (default ~/.secretary). Those status files are internal to Claude Code
 and may change, so it exits with code 3 when it cannot make sense of them.
+
+`record` numbers events and saves them in events.jsonl, keeping the newest
+--max-events. Only `record` writes that file and only `ack` writes
+events.cursor, each by replacing the whole file, so an event saved while
+someone reads the others is neither lost nor marked as handled.
 """
 import argparse
 import fcntl
@@ -126,13 +134,83 @@ def load(path):
         return None
 
 
+def read_events(folder):
+    """Return (saved events, number of the last handled event)."""
+    try:
+        handled = int((folder / "events.cursor").read_text())
+    except (FileNotFoundError, ValueError):
+        handled = 0
+    events, n = [], handled
+    try:
+        for line in (folder / "events.jsonl").read_text().splitlines():
+            try:
+                event = json.loads(line)
+                # Lines collected from `wait` have no number; continue the count.
+                n = event["n"] = int(event.get("n", n + 1))
+                events.append(event)
+            except (ValueError, AttributeError, TypeError):
+                continue
+    except FileNotFoundError:
+        pass
+    return events, handled
+
+
+def append_events(folder, new, limit):
+    events, handled = read_events(folder)
+    n = max(handled, events[-1]["n"] if events else 0)
+    events += [{"n": n + i, **event} for i, event in enumerate(new, 1)]
+    tmp = folder / "events.tmp"
+    tmp.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n"
+                           for e in events[-limit:]))
+    tmp.replace(folder / "events.jsonl")
+
+
+def unread(args):
+    """Print one line per session, newest first, then the number to `ack`."""
+    events, handled = read_events(Path(args.state_dir).expanduser())
+    fresh = [e for e in events if e["n"] > handled]
+    sessions = {}
+    for e in fresh:
+        seen = sessions.pop(e["id"], {"events": []})["events"]
+        sessions[e["id"]] = {
+            **{k: e[k] for k in ("id", "project", "name", "cwd")},
+            "events": seen + [f"{e['at']} {e['event']}"],
+        }
+    for item in reversed(list(sessions.values())):
+        item["count"] = len(item["events"])
+        item["events"] = item["events"][-5:]
+        print(json.dumps(item, ensure_ascii=False))
+    print(json.dumps({
+        "upto": fresh[-1]["n"] if fresh else handled,
+        "unread": len(fresh),
+        "dropped": max(0, fresh[0]["n"] - handled - 1) if fresh else 0,
+    }))
+    return 0
+
+
+def ack(args):
+    folder = Path(args.state_dir).expanduser()
+    events, handled = read_events(folder)
+    last = max(handled, events[-1]["n"] if events else 0)
+    if args.upto is None or not 0 <= args.upto <= last:
+        print(f"--upto must be a number from `unread`, at most {last}.", file=sys.stderr)
+        return 2
+    tmp = folder / "cursor.tmp"
+    tmp.write_text(str(max(handled, args.upto)))
+    tmp.replace(folder / "events.cursor")
+    return 0
+
+
 def broken():
     print("Cannot read Claude Code's session status files; the format may have "
           "changed. Fall back to list_sessions.", file=sys.stderr)
     return 3
 
 
-def wait(args):
+def watch(args):
+    """Run `wait` or `record`; they differ only in what happens to the events."""
+    recording = args.command == "record"
+    settle = 0 if recording else args.settle
     folder = Path(args.state_dir).expanduser()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = open(folder / "watch.lock", "w")
@@ -149,9 +227,12 @@ def wait(args):
         if bad:
             return broken()
         save(state, old)
+    if recording:
+        append_events(folder, [], args.max_events)  # number any lines that have none
 
     failures, first_seen = 0, None
     while True:
+        taken = time.time()
         new, bad = snapshot(args.self_id)
         failures = failures + 1 if bad else 0
         if failures >= 5:
@@ -163,7 +244,14 @@ def wait(args):
             elif first_seen is None:
                 first_seen = time.time()
             # Wait briefly so that events close together arrive as one batch.
-            if events and time.time() - first_seen >= args.settle:
+            if events and time.time() - first_seen >= settle:
+                if recording:
+                    # Events first: a crash in between repeats them, never loses them.
+                    append_events(folder, events, args.max_events)
+                    save(state, new)
+                    old, first_seen, args.started = new, None, int(taken)
+                    time.sleep(args.interval)
+                    continue
                 for event in events:
                     print(json.dumps(event, ensure_ascii=False))
                 sys.stdout.flush()
@@ -175,16 +263,24 @@ def wait(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["list", "wait"])
+    p.add_argument("command", choices=["list", "wait", "record", "unread", "ack"])
     p.add_argument("--self", dest="self_id", default="", help="session id to leave out")
     p.add_argument("--state-dir", default="~/.secretary")
     p.add_argument("--interval", type=float, default=2)
     p.add_argument("--settle", type=float, default=15)
     p.add_argument("--running-after", type=float, default=120)
     p.add_argument("--long-after", type=float, default=900)
+    p.add_argument("--max-events", type=int, default=2000)
+    p.add_argument("--upto", type=int, help="for ack: the number `unread` printed")
     args = p.parse_args()
-    if args.command == "wait":
-        return wait(args)
+    if args.max_events < 1:
+        p.error("--max-events must be at least 1")
+    if args.command in ("wait", "record"):
+        return watch(args)
+    if args.command == "unread":
+        return unread(args)
+    if args.command == "ack":
+        return ack(args)
     sessions, bad = snapshot(args.self_id)
     if bad:
         return broken()

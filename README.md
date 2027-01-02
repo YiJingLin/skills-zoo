@@ -8,7 +8,7 @@ own repositories.
 | Skill | What it does | Status |
 | --- | --- | --- |
 | [project-manager](skills/project-manager/SKILL.md) | Turns a session into a project's manager: loads its context, turns on Remote Control so you can reach it from your phone, hands subtasks to subagents and keeps a searchable task log | Experimental |
-| [secretary](skills/secretary/SKILL.md) | Turns a session into your secretary across all projects: watches every Claude Code session on the computer, notifies you when one finishes or gets stuck, and keeps one prioritized list of what needs your decision | Experimental |
+| [secretary](skills/secretary/SKILL.md) | Turns a session into your secretary across all projects: records what every Claude Code session on the computer does without using tokens, reports when you ask, and keeps one prioritized list of what needs your decision | Experimental |
 
 ## Skills in other repos
 
@@ -50,6 +50,8 @@ The task log is kept in `.task-log/` in your project. Git ignores it through
 ## Using secretary
 
 - `/secretary` in a new session makes that session the secretary. Run only one.
+- Ask it what is going on when you want a report. It does not message you when a
+  session finishes.
 - Reply with the item numbers, such as "1 is fine" or "2 then 3", and it passes
   your decision to the right session.
 
